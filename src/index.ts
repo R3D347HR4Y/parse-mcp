@@ -162,6 +162,390 @@ Returns:
     },
   },
 
+  // === Schema Management ===
+  {
+    name: "create_class",
+    description: `🏗️ **Create a New Class**
+
+⚠️ **WARNING: This tool MODIFIES the database schema!**
+🛡️ **ALWAYS ask the user for permission before creating classes.**
+
+Creates a new class in the Parse Server database with specified fields.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the new class (must start with a letter, alphanumeric)
+- fields: Array of field definitions, each with:
+  - name: Field name
+  - type: One of: String, Number, Boolean, Date, Array, Object, File, GeoPoint, Polygon, Bytes, Pointer, Relation
+  - targetClass: Required for Pointer and Relation types
+  - required: Optional boolean for required fields
+  - defaultValue: Optional default value
+
+Example:
+\`\`\`json
+{
+  "className": "Product",
+  "fields": [
+    { "name": "title", "type": "String", "required": true },
+    { "name": "price", "type": "Number" },
+    { "name": "inStock", "type": "Boolean", "defaultValue": true },
+    { "name": "category", "type": "Pointer", "targetClass": "Category" },
+    { "name": "tags", "type": "Array" }
+  ]
+}
+\`\`\`
+
+Returns:
+- The created schema with all fields`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the new class",
+        },
+        fields: {
+          type: "array",
+          description: "Array of field definitions",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "Field name" },
+              type: {
+                type: "string",
+                enum: [
+                  "String",
+                  "Number",
+                  "Boolean",
+                  "Date",
+                  "Array",
+                  "Object",
+                  "File",
+                  "GeoPoint",
+                  "Polygon",
+                  "Bytes",
+                  "Pointer",
+                  "Relation",
+                ],
+                description: "Field type",
+              },
+              targetClass: {
+                type: "string",
+                description: "Target class for Pointer/Relation types",
+              },
+              required: { type: "boolean", description: "Whether field is required" },
+              defaultValue: { description: "Default value for the field" },
+            },
+            required: ["name", "type"],
+          },
+        },
+      },
+      required: ["className"],
+    },
+  },
+  {
+    name: "delete_class",
+    description: `🗑️ **Delete a Class**
+
+⚠️ **EXTREME DANGER: This PERMANENTLY DELETES the class AND ALL ITS DATA!**
+🛡️ **ALWAYS ask for EXPLICIT permission before deleting a class.**
+⚠️ **This action CANNOT be undone!**
+
+Deletes a class and all objects within it from the Parse Server.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class to delete
+
+Returns:
+- Confirmation of deletion
+
+💡 **TIP**: Use get_class_statistics first to see how many objects will be deleted.`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class to delete",
+        },
+      },
+      required: ["className"],
+    },
+  },
+  {
+    name: "purge_class",
+    description: `🧹 **Purge All Objects from a Class**
+
+⚠️ **DANGER: This PERMANENTLY DELETES ALL OBJECTS in the class!**
+🛡️ **ALWAYS ask for EXPLICIT permission before purging.**
+⚠️ **This action CANNOT be undone!**
+
+Deletes all objects from a class but keeps the schema intact.
+Useful for clearing test data or resetting a class.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class to purge
+
+Returns:
+- Confirmation of purge
+
+💡 **TIP**: Use get_class_statistics first to see how many objects will be deleted.`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class to purge",
+        },
+      },
+      required: ["className"],
+    },
+  },
+  {
+    name: "add_field",
+    description: `➕ **Add a Field to a Class**
+
+⚠️ **WARNING: This tool MODIFIES the database schema!**
+🛡️ **ALWAYS ask the user for permission before modifying schemas.**
+
+Adds a new field to an existing class.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class to modify
+- fieldName: The name of the new field
+- fieldType: One of: String, Number, Boolean, Date, Array, Object, File, GeoPoint, Polygon, Bytes, Pointer, Relation
+- targetClass: Required for Pointer and Relation types
+- required: Optional boolean for required fields
+- defaultValue: Optional default value
+
+Returns:
+- The updated schema`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class to modify",
+        },
+        fieldName: {
+          type: "string",
+          description: "The name of the new field",
+        },
+        fieldType: {
+          type: "string",
+          enum: [
+            "String",
+            "Number",
+            "Boolean",
+            "Date",
+            "Array",
+            "Object",
+            "File",
+            "GeoPoint",
+            "Polygon",
+            "Bytes",
+            "Pointer",
+            "Relation",
+          ],
+          description: "The type of the field",
+        },
+        targetClass: {
+          type: "string",
+          description: "Target class for Pointer/Relation types",
+        },
+        required: {
+          type: "boolean",
+          description: "Whether the field is required",
+        },
+        defaultValue: {
+          description: "Default value for the field",
+        },
+      },
+      required: ["className", "fieldName", "fieldType"],
+    },
+  },
+  {
+    name: "delete_field",
+    description: `🗑️ **Delete a Field from a Class**
+
+⚠️ **WARNING: This PERMANENTLY REMOVES the field and its data!**
+🛡️ **ALWAYS ask the user for permission before deleting fields.**
+⚠️ **This action CANNOT be undone!**
+
+Removes a field from an existing class. All data in that field will be lost.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class to modify
+- fieldName: The name of the field to delete
+
+Returns:
+- The updated schema
+
+💡 **TIP**: You cannot delete default fields (objectId, createdAt, updatedAt, ACL).`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class to modify",
+        },
+        fieldName: {
+          type: "string",
+          description: "The name of the field to delete",
+        },
+      },
+      required: ["className", "fieldName"],
+    },
+  },
+  {
+    name: "add_index",
+    description: `📇 **Add an Index to a Class**
+
+⚠️ **WARNING: This tool MODIFIES the database schema!**
+🛡️ **Ask the user for permission before adding indexes.**
+
+Adds an index to improve query performance on specific fields.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class
+- indexName: A unique name for the index
+- fields: Object mapping field names to sort order (1 for ascending, -1 for descending)
+  - For 2dsphere index on GeoPoint: use "2dsphere" as value
+
+Examples:
+- Simple index: { "email": 1 }
+- Compound index: { "status": 1, "createdAt": -1 }
+- Geo index: { "location": "2dsphere" }
+- Unique index: Use indexName starting with "unique_"
+
+Returns:
+- The updated schema with new index`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class",
+        },
+        indexName: {
+          type: "string",
+          description: "A unique name for the index",
+        },
+        fields: {
+          type: "object",
+          description:
+            "Object mapping field names to sort order (1 ascending, -1 descending, '2dsphere' for geo)",
+        },
+      },
+      required: ["className", "indexName", "fields"],
+    },
+  },
+  {
+    name: "delete_index",
+    description: `🗑️ **Delete an Index from a Class**
+
+⚠️ **WARNING: This may impact query performance!**
+🛡️ **Ask the user for permission before deleting indexes.**
+
+Removes an index from a class.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class
+- indexName: The name of the index to delete
+
+Returns:
+- The updated schema
+
+💡 **TIP**: Use get_class_schema first to see existing indexes.`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class",
+        },
+        indexName: {
+          type: "string",
+          description: "The name of the index to delete",
+        },
+      },
+      required: ["className", "indexName"],
+    },
+  },
+  {
+    name: "update_class_permissions",
+    description: `🔐 **Update Class-Level Permissions (CLP)**
+
+⚠️ **WARNING: This affects who can access the class!**
+🛡️ **ALWAYS ask the user for permission before changing CLPs.**
+
+Updates the class-level permissions for a class.
+
+⚠️ REQUIRES MASTER KEY for schema operations.
+
+Parameters:
+- className: The name of the class
+- permissions: Object with permission settings for each operation
+
+**Permission Operations:**
+- find: Who can query/list objects
+- get: Who can get a specific object
+- count: Who can count objects
+- create: Who can create new objects
+- update: Who can update objects
+- delete: Who can delete objects
+- addField: Who can add new fields
+
+**Permission Values:**
+- { "*": true } - Public access
+- { "requiresAuthentication": true } - Any authenticated user
+- { "role:RoleName": true } - Users in a specific role
+- { "pointerFields": ["fieldName"] } - Users pointed to by a field
+- {} - No access (only Master Key)
+
+Example:
+\`\`\`json
+{
+  "find": { "*": true },
+  "get": { "*": true },
+  "create": { "requiresAuthentication": true },
+  "update": { "role:Admin": true },
+  "delete": { "role:Admin": true },
+  "addField": {}
+}
+\`\`\`
+
+Returns:
+- The updated schema with new permissions`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: {
+          type: "string",
+          description: "The name of the class",
+        },
+        permissions: {
+          type: "object",
+          description: "Object with permission settings for each operation",
+        },
+      },
+      required: ["className", "permissions"],
+    },
+  },
+
   // === Data Exploration & Querying ===
   {
     name: "get_sample_objects",
@@ -1190,6 +1574,328 @@ async function handleToolCall(
           fields: json.fields,
           classLevelPermissions: json.classLevelPermissions,
           indexes: json.indexes,
+        };
+      }
+
+      // === Schema Management ===
+      case "create_class": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const fields = args.fields as
+          | {
+              name: string;
+              type: string;
+              targetClass?: string;
+              required?: boolean;
+              defaultValue?: unknown;
+            }[]
+          | undefined;
+
+        const schema = new Parse.Schema(className);
+
+        if (fields) {
+          for (const field of fields) {
+            // Build options object, cast to any to satisfy Parse SDK types
+            const options: Record<string, unknown> = {};
+            if (field.required) options.required = true;
+            if (field.defaultValue !== undefined)
+              options.defaultValue = field.defaultValue;
+
+            switch (field.type) {
+              case "String":
+                schema.addString(field.name, options as Parameters<typeof schema.addString>[1]);
+                break;
+              case "Number":
+                schema.addNumber(field.name, options as Parameters<typeof schema.addNumber>[1]);
+                break;
+              case "Boolean":
+                schema.addBoolean(field.name, options as Parameters<typeof schema.addBoolean>[1]);
+                break;
+              case "Date":
+                schema.addDate(field.name, options as Parameters<typeof schema.addDate>[1]);
+                break;
+              case "Array":
+                schema.addArray(field.name, options as Parameters<typeof schema.addArray>[1]);
+                break;
+              case "Object":
+                schema.addObject(field.name, options as Parameters<typeof schema.addObject>[1]);
+                break;
+              case "File":
+                schema.addFile(field.name, options as Parameters<typeof schema.addFile>[1]);
+                break;
+              case "GeoPoint":
+                schema.addGeoPoint(field.name, options as Parameters<typeof schema.addGeoPoint>[1]);
+                break;
+              case "Polygon":
+                schema.addPolygon(field.name, options as Parameters<typeof schema.addPolygon>[1]);
+                break;
+              case "Bytes":
+                // Bytes doesn't have a direct method, use addField
+                (schema as unknown as { addField: (name: string, type: string) => void }).addField(field.name, "Bytes");
+                break;
+              case "Pointer":
+                if (!field.targetClass) {
+                  return {
+                    error: `targetClass is required for Pointer field: ${field.name}`,
+                  };
+                }
+                schema.addPointer(field.name, field.targetClass, options as Parameters<typeof schema.addPointer>[2]);
+                break;
+              case "Relation":
+                if (!field.targetClass) {
+                  return {
+                    error: `targetClass is required for Relation field: ${field.name}`,
+                  };
+                }
+                schema.addRelation(field.name, field.targetClass);
+                break;
+              default:
+                return { error: `Unknown field type: ${field.type}` };
+            }
+          }
+        }
+
+        await schema.save();
+        // Fetch the schema to get the full details
+        const savedSchema = new Parse.Schema(className);
+        const result = await savedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          className: json.className,
+          fields: json.fields,
+          classLevelPermissions: json.classLevelPermissions,
+          indexes: json.indexes,
+        };
+      }
+
+      case "delete_class": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+
+        // Prevent deleting system classes
+        if (className.startsWith("_")) {
+          return {
+            error: `Cannot delete system class: ${className}. System classes (starting with _) are protected.`,
+          };
+        }
+
+        const schema = new Parse.Schema(className);
+        await schema.delete();
+        return {
+          success: true,
+          message: `Class "${className}" and all its data have been permanently deleted.`,
+        };
+      }
+
+      case "purge_class": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+
+        const schema = new Parse.Schema(className);
+        await schema.purge();
+        return {
+          success: true,
+          message: `All objects in class "${className}" have been permanently deleted. Schema remains intact.`,
+        };
+      }
+
+      case "add_field": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const fieldName = args.fieldName as string;
+        const fieldType = args.fieldType as string;
+        const targetClass = args.targetClass as string | undefined;
+        const required = args.required as boolean | undefined;
+        const defaultValue = args.defaultValue;
+
+        const schema = new Parse.Schema(className);
+        // Build options object, cast to satisfy Parse SDK types
+        const options: Record<string, unknown> = {};
+        if (required) options.required = true;
+        if (defaultValue !== undefined) options.defaultValue = defaultValue;
+
+        switch (fieldType) {
+          case "String":
+            schema.addString(fieldName, options as Parameters<typeof schema.addString>[1]);
+            break;
+          case "Number":
+            schema.addNumber(fieldName, options as Parameters<typeof schema.addNumber>[1]);
+            break;
+          case "Boolean":
+            schema.addBoolean(fieldName, options as Parameters<typeof schema.addBoolean>[1]);
+            break;
+          case "Date":
+            schema.addDate(fieldName, options as Parameters<typeof schema.addDate>[1]);
+            break;
+          case "Array":
+            schema.addArray(fieldName, options as Parameters<typeof schema.addArray>[1]);
+            break;
+          case "Object":
+            schema.addObject(fieldName, options as Parameters<typeof schema.addObject>[1]);
+            break;
+          case "File":
+            schema.addFile(fieldName, options as Parameters<typeof schema.addFile>[1]);
+            break;
+          case "GeoPoint":
+            schema.addGeoPoint(fieldName, options as Parameters<typeof schema.addGeoPoint>[1]);
+            break;
+          case "Polygon":
+            schema.addPolygon(fieldName, options as Parameters<typeof schema.addPolygon>[1]);
+            break;
+          case "Bytes":
+            (schema as unknown as { addField: (name: string, type: string) => void }).addField(fieldName, "Bytes");
+            break;
+          case "Pointer":
+            if (!targetClass) {
+              return { error: "targetClass is required for Pointer fields" };
+            }
+            schema.addPointer(fieldName, targetClass, options as Parameters<typeof schema.addPointer>[2]);
+            break;
+          case "Relation":
+            if (!targetClass) {
+              return { error: "targetClass is required for Relation fields" };
+            }
+            schema.addRelation(fieldName, targetClass);
+            break;
+          default:
+            return { error: `Unknown field type: ${fieldType}` };
+        }
+
+        await schema.update();
+        // Fetch the schema to get the full details
+        const updatedSchema = new Parse.Schema(className);
+        const result = await updatedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          message: `Field "${fieldName}" added to class "${className}"`,
+          className: json.className,
+          fields: json.fields,
+        };
+      }
+
+      case "delete_field": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const fieldName = args.fieldName as string;
+
+        // Prevent deleting default fields
+        const protectedFields = ["objectId", "createdAt", "updatedAt", "ACL"];
+        if (protectedFields.includes(fieldName)) {
+          return {
+            error: `Cannot delete protected field: ${fieldName}. These fields are required by Parse.`,
+          };
+        }
+
+        const schema = new Parse.Schema(className);
+        schema.deleteField(fieldName);
+        await schema.update();
+        // Fetch the schema to get the full details
+        const updatedSchema = new Parse.Schema(className);
+        const result = await updatedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          message: `Field "${fieldName}" deleted from class "${className}"`,
+          className: json.className,
+          fields: json.fields,
+        };
+      }
+
+      case "add_index": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const indexName = args.indexName as string;
+        const fields = args.fields as Record<string, number | string>;
+
+        const schema = new Parse.Schema(className);
+        schema.addIndex(indexName, fields);
+        await schema.update();
+        // Fetch the schema to get the full details
+        const updatedSchema = new Parse.Schema(className);
+        const result = await updatedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          message: `Index "${indexName}" added to class "${className}"`,
+          className: json.className,
+          indexes: json.indexes,
+        };
+      }
+
+      case "delete_index": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const indexName = args.indexName as string;
+
+        // Prevent deleting the primary index
+        if (indexName === "_id_") {
+          return {
+            error: "Cannot delete the primary index (_id_)",
+          };
+        }
+
+        const schema = new Parse.Schema(className);
+        schema.deleteIndex(indexName);
+        await schema.update();
+        // Fetch the schema to get the full details
+        const updatedSchema = new Parse.Schema(className);
+        const result = await updatedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          message: `Index "${indexName}" deleted from class "${className}"`,
+          className: json.className,
+          indexes: json.indexes,
+        };
+      }
+
+      case "update_class_permissions": {
+        if (!PARSE_MASTER_KEY) {
+          return { error: "Master Key is required for schema operations" };
+        }
+        const className = args.className as string;
+        const permissions = args.permissions as Record<string, unknown>;
+
+        const schema = new Parse.Schema(className);
+        schema.setCLP(permissions);
+        await schema.update();
+        // Fetch the schema to get the full details
+        const updatedSchema = new Parse.Schema(className);
+        const result = await updatedSchema.get();
+        const json = (
+          result as unknown as { toJSON(): Record<string, unknown> }
+        ).toJSON();
+        return {
+          success: true,
+          message: `Permissions updated for class "${className}"`,
+          className: json.className,
+          classLevelPermissions: json.classLevelPermissions,
         };
       }
 
