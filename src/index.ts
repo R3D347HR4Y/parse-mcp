@@ -1609,7 +1609,9 @@ async function handleToolCall(
         const functionName = args.functionName as string;
         const params = args.params as Record<string, unknown> | undefined;
 
-        const result = await Parse.Cloud.run(functionName, params || {});
+        const result = await Parse.Cloud.run(functionName, params || {}, {
+          useMasterKey: !!PARSE_MASTER_KEY,
+        });
         return result;
       }
 
