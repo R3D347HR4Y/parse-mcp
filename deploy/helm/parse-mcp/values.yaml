@@ -1,0 +1,155 @@
+# Parse MCP Server — Helm values
+#
+# Secrets are never set here. Create them out of band (see README, "Deploy on k3s"):
+#   kubectl -n <ns> create secret generic parse-mcp \
+#     --from-literal=PARSE_MASTER_KEY='...' \
+#     --from-literal=MCP_AUTH_TOKEN_SHA256="team:$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"
+
+image:
+  repository: purpleshow/parse-mcp-server
+  # Required. Pin a version (or a commit SHA for a private build), never "latest".
+  tag: ""
+  # Optional, takes precedence over the tag: sha256:...
+  digest: ""
+  # Refuse to render without a digest (recommended for production: a re-pushed tag cannot change the code).
+  requireDigest: false
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Stateless server: replicas can scale freely, no sticky sessions needed.
+replicaCount: 2
+
+parse:
+  # Required. Prefer the in-cluster Service URL when Parse Server runs in the same cluster.
+  serverUrl: ""
+  # Required. Not a secret (it ships in every client app).
+  appId: ""
+
+# Required. Existing Secret injected with envFrom. Expected keys:
+#   PARSE_MASTER_KEY        (optional, needed for most tools)
+#   MCP_AUTH_TOKEN_SHA256   one entry per member, "name:role:sha256hex" (role ro | rw), comma-separated
+#     or MCP_AUTH_TOKENS    same with plain keys, "name:role:key" (>= 32 chars)
+#   MCP_OAUTH_SECRET        when oauth.enabled: >= 32 random chars, seals clients/codes/tokens
+existingSecret: ""
+
+# OAuth 2.1 (MCP authorization spec) for clients that cannot send a header: claude.ai / Claude Desktop
+# custom connectors. Members log in on a page served by this server by pasting their personal key
+# (same keys as MCP_AUTH_TOKEN_SHA256). Claude Code can also just send the key as a bearer token.
+oauth:
+  enabled: false
+  # Public origin of this server, e.g. https://mcp.example.com
+  publicUrl: ""
+  # Redirect URIs clients may register. Empty: Claude's callbacks (claude.ai, claude.com).
+  redirectUris: []
+  # Also accept http://localhost / 127.0.0.1 callbacks (Claude Code).
+  allowLoopback: true
+  accessTokenTtl: 3600
+  refreshTokenTtl: 2592000
+  # Hard session limit after the key was pasted; refreshing never extends past it.
+  maxSession: 2592000
+  # ISO date: every token issued before is rejected (global sign-out).
+  notBefore: ""
+
+security:
+  # Ceiling for everyone: true makes every caller read-only whatever their role.
+  # Roles (ro / rw) are set per static token and per OAuth user.
+  readOnly: false
+  # Classes no tool may touch, even nested in a query ($inQuery, $select, $lookup...).
+  # _Session holds live session tokens: reading it lets anyone impersonate any user.
+  blockedClasses:
+    - _Session
+  # Extra tools to hide, e.g. [run_cloud_function]
+  disabledTools: []
+  # When set, only these tools are exposed.
+  enabledTools: []
+  # Fields replaced by "[REDACTED]" in every result. Empty: server defaults
+  # (sessionToken, authData, _hashed_password, _perishable_token, ...). ["none"] disables.
+  redactedFields: []
+  # Number of proxies in front of the pod (Traefik = 1; add one per extra reverse proxy).
+  # Used for the client IP in rate limiting and audit logs.
+  trustProxy: "1"
+  rateLimitPerMinute: 120
+  # Cap appended to every aggregation pipeline.
+  aggregateMaxResults: 1000
+  # Tool results larger than this are refused (bulk export, memory).
+  maxResultBytes: 2000000
+  authFailureLimit: 10
+  maxBodySize: 1mb
+  # Browser origins allowed to call /mcp. Empty: any request carrying an Origin header is refused.
+  allowedOrigins: []
+  # Host headers accepted on /mcp. Empty: ingress.hosts.
+  allowedHosts: []
+
+# Extra plain env vars (non-secret).
+extraEnv: {}
+
+service:
+  port: 3000
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# Traefik IngressRoute (k3s ships Traefik v2/v3 with the traefik.io CRDs).
+# Only /mcp is routed: /health stays inside the cluster.
+ingress:
+  enabled: true
+  hosts: []
+  # websecure: TLS terminated by Traefik. web: TLS terminated by a proxy in front of the cluster.
+  entryPoints:
+    - websecure
+  tls:
+    enabled: true
+    # Secret holding the certificate. Default: <fullname>-tls
+    secretName: ""
+    # cert-manager Certificate for ingress.hosts, stored in the secret above.
+    certManager:
+      enabled: true
+      issuerName: letsencrypt-prod
+      issuerKind: ClusterIssuer
+    # Alternative to cert-manager: Traefik ACME resolver name (leave certManager.enabled false).
+    certResolver: ""
+  # Source CIDRs allowed through Traefik (empty: no filter). Example: office / VPN ranges.
+  ipAllowList: []
+  # Traefik rate limit, per client IP (applies in addition to the app-level limit).
+  rateLimit:
+    average: 120
+    period: 1m
+    burst: 60
+    # 0: limit per connecting IP. Behind N extra proxies (TLS terminated before Traefik), set N so the
+    # client IP is read from X-Forwarded-For; otherwise everyone shares the proxy's quota.
+    ipDepth: 0
+  inFlightRequests: 20
+  # Names of extra Traefik Middlewares (same namespace) to chain.
+  extraMiddlewares: []
+
+networkPolicy:
+  enabled: true
+  # Where Traefik runs. k3s default: kube-system. Check: kubectl get pods -A -l app.kubernetes.io/name=traefik
+  ingressController:
+    namespace: kube-system
+    podLabels:
+      app.kubernetes.io/name: traefik
+  # Extra raw NetworkPolicy peers allowed in, e.g. node CIDRs when Traefik runs with hostNetwork:
+  #   - ipBlock: { cidr: 10.1.0.0/16 }
+  extraIngressFrom: []
+  # Outbound rules besides DNS (always allowed): the Parse Server only.
+  # Each rule: ports (TCP) and optional raw NetworkPolicy peers in `to` (absent: any destination).
+  egress:
+    - ports: [443]
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}
