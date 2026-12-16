@@ -1,0 +1,169 @@
+{{- $allowedHosts := .Values.security.allowedHosts | default .Values.ingress.hosts }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "parse-mcp.fullname" . }}
+  labels:
+    {{- include "parse-mcp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "parse-mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "parse-mcp.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "parse-mcp.fullname" . }}
+      automountServiceAccountToken: false
+      # No *_SERVICE_HOST variables for every Service of the namespace.
+      enableServiceLinks: false
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: parse-mcp
+          image: {{ include "parse-mcp.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - secretRef:
+                name: {{ required "existingSecret is required (PARSE_MASTER_KEY + MCP_AUTH_TOKEN_SHA256 or MCP_AUTH_TOKENS)" .Values.existingSecret }}
+          env:
+            - name: MCP_TRANSPORT
+              value: http
+            - name: MCP_HOST
+              value: "0.0.0.0"
+            - name: MCP_PORT
+              value: {{ .Values.service.port | int64 | quote }}
+            - name: PARSE_SERVER_URL
+              value: {{ required "parse.serverUrl is required" .Values.parse.serverUrl | quote }}
+            - name: PARSE_APP_ID
+              value: {{ required "parse.appId is required" .Values.parse.appId | quote }}
+            - name: MCP_READ_ONLY
+              value: {{ .Values.security.readOnly | quote }}
+            - name: MCP_BLOCKED_CLASSES
+              value: {{ join "," .Values.security.blockedClasses | quote }}
+            - name: MCP_DISABLED_TOOLS
+              value: {{ join "," .Values.security.disabledTools | quote }}
+            - name: MCP_ENABLED_TOOLS
+              value: {{ join "," .Values.security.enabledTools | quote }}
+            {{- with .Values.security.redactedFields }}
+            - name: MCP_REDACTED_FIELDS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: MCP_TRUST_PROXY
+              value: {{ .Values.security.trustProxy | quote }}
+            - name: MCP_RATE_LIMIT_PER_MINUTE
+              value: {{ .Values.security.rateLimitPerMinute | int64 | quote }}
+            - name: MCP_AGGREGATE_MAX_RESULTS
+              value: {{ .Values.security.aggregateMaxResults | int64 | quote }}
+            - name: MCP_MAX_RESULT_BYTES
+              value: {{ .Values.security.maxResultBytes | int64 | quote }}
+            - name: MCP_AUTH_FAILURE_LIMIT
+              value: {{ .Values.security.authFailureLimit | int64 | quote }}
+            - name: MCP_MAX_BODY_SIZE
+              value: {{ .Values.security.maxBodySize | quote }}
+            - name: MCP_ALLOWED_HOSTS
+              value: {{ join "," $allowedHosts | quote }}
+            - name: MCP_ALLOWED_ORIGINS
+              value: {{ join "," .Values.security.allowedOrigins | quote }}
+            {{- if .Values.oauth.enabled }}
+            - name: MCP_OAUTH_ENABLED
+              value: "true"
+            - name: MCP_PUBLIC_URL
+              value: {{ required "oauth.publicUrl is required when oauth.enabled" .Values.oauth.publicUrl | quote }}
+            {{- with .Values.oauth.redirectUris }}
+            - name: MCP_OAUTH_REDIRECT_URIS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: MCP_OAUTH_ALLOW_LOOPBACK
+              value: {{ .Values.oauth.allowLoopback | quote }}
+            - name: MCP_OAUTH_ACCESS_TOKEN_TTL
+              value: {{ .Values.oauth.accessTokenTtl | int64 | quote }}
+            - name: MCP_OAUTH_REFRESH_TOKEN_TTL
+              value: {{ .Values.oauth.refreshTokenTtl | int64 | quote }}
+            - name: MCP_OAUTH_MAX_SESSION
+              value: {{ .Values.oauth.maxSession | int64 | quote }}
+            - name: MCP_OAUTH_NOT_BEFORE
+              value: {{ .Values.oauth.notBefore | quote }}
+            {{- end }}
+            {{- range $k, $v := .Values.extraEnv }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "parse-mcp.selectorLabels" . | nindent 14 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

@@ -16,6 +16,15 @@
  * - MCP_TRANSPORT: Transport mode - "http" (default) or "stdio"
  * - MCP_PORT: HTTP server port (default: 3000)
  * - MCP_HOST: HTTP server host (default: 0.0.0.0)
+ *
+ * Security (see README "Security" and src/security.ts):
+ * - MCP_AUTH_TOKENS / MCP_AUTH_TOKEN_SHA256: bearer tokens (required in HTTP mode)
+ * - MCP_READ_ONLY, MCP_DISABLED_TOOLS, MCP_ENABLED_TOOLS, MCP_BLOCKED_CLASSES,
+ *   MCP_REDACTED_FIELDS: tool policy (applies to both transports)
+ * - MCP_ALLOWED_HOSTS, MCP_ALLOWED_ORIGINS, MCP_TRUST_PROXY,
+ *   MCP_RATE_LIMIT_PER_MINUTE, MCP_AUTH_FAILURE_LIMIT, MCP_MAX_BODY_SIZE
+ * - MCP_OAUTH_*: OAuth 2.1 for connectors that cannot send a header; members
+ *   log in by pasting their personal key (src/oauth.ts)
  */
 
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -30,9 +39,30 @@ import {
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import Parse from "parse/node.js";
-import express, { Request, Response } from "express";
-import cors from "cors";
-import { randomUUID } from "crypto";
+import express, { NextFunction, Request, Response } from "express";
+import { createRequire } from "module";
+import {
+  AuthenticatedRequest,
+  Role,
+  bearerAuth,
+  checkToolCall,
+  findMember,
+  findMemberByKey,
+  keyFingerprint,
+  hostGuard,
+  isToolAllowed,
+  loadHttpSecurityConfig,
+  loadToolPolicy,
+  originGuard,
+  policyForRole,
+  redact,
+  sanitizeArgs,
+  securityHeaders,
+} from "./security.js";
+import { ParseMcpOAuthProvider, loadOAuthConfig } from "./oauth.js";
+
+const SERVER_VERSION: string = createRequire(import.meta.url)("../package.json").version;
+const toolPolicy = loadToolPolicy();
 
 // ============================================================================
 // Configuration and Initialization
@@ -48,6 +78,8 @@ const PARSE_REST_KEY = process.env.PARSE_REST_KEY || "";
 const MCP_TRANSPORT = process.env.MCP_TRANSPORT?.toLowerCase() || "http";
 const MCP_PORT = parseInt(process.env.MCP_PORT || "3000", 10);
 const MCP_HOST = process.env.MCP_HOST || "0.0.0.0";
+/** Largest tool result sent back; bigger ones are refused (memory, context, bulk export). */
+const MCP_MAX_RESULT_BYTES = parseInt(process.env.MCP_MAX_RESULT_BYTES || "2000000", 10) || 2000000;
 
 let isInitialized = false;
 
@@ -1499,6 +1531,12 @@ const PROMPTS = [
 // Tool Implementation
 // ============================================================================
 
+/** Parse.Schema#get/save/update resolve to a plain object in Parse SDK 5, a Schema in older ones. */
+function schemaJson(result: unknown): Record<string, unknown> {
+  const r = result as { toJSON?: () => Record<string, unknown> };
+  return typeof r?.toJSON === "function" ? r.toJSON() : (result as Record<string, unknown>);
+}
+
 async function handleToolCall(
   name: string,
   args: Record<string, unknown>
@@ -1566,9 +1604,7 @@ async function handleToolCall(
         const className = args.className as string;
         const schema = new Parse.Schema(className);
         const result = await schema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           className: json.className,
           fields: json.fields,
@@ -1661,9 +1697,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const savedSchema = new Parse.Schema(className);
         const result = await savedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           className: json.className,
@@ -1776,9 +1810,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);
         const result = await updatedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           message: `Field "${fieldName}" added to class "${className}"`,
@@ -1808,9 +1840,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);
         const result = await updatedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           message: `Field "${fieldName}" deleted from class "${className}"`,
@@ -1833,9 +1863,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);
         const result = await updatedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           message: `Index "${indexName}" added to class "${className}"`,
@@ -1864,9 +1892,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);
         const result = await updatedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           message: `Index "${indexName}" deleted from class "${className}"`,
@@ -1888,9 +1914,7 @@ async function handleToolCall(
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);
         const result = await updatedSchema.get();
-        const json = (
-          result as unknown as { toJSON(): Record<string, unknown> }
-        ).toJSON();
+        const json = schemaJson(result);
         return {
           success: true,
           message: `Permissions updated for class "${className}"`,
@@ -2711,208 +2735,313 @@ If something goes wrong:
 // Server Setup
 // ============================================================================
 
-const server = new Server(
-  {
-    name: "parse-mcp-server",
-    version: "1.0.0",
-  },
-  {
-    capabilities: {
-      tools: {},
-      prompts: {},
-      resources: {},
+interface CallContext {
+  /** Token name or OAuth email (HTTP), or "stdio". */
+  client: string;
+  /** ro: read tools only; rw: read and write tools (both capped by MCP_READ_ONLY). */
+  role: Role;
+  ip?: string;
+}
+
+/** Non-sensitive identifiers worth keeping in the audit log. */
+function auditTarget(args: Record<string, unknown>) {
+  const pick = (k: string) => (typeof args[k] === "string" ? (args[k] as string) : undefined);
+  return {
+    className: pick("className"),
+    objectId: pick("objectId"),
+    functionName: pick("functionName"),
+  };
+}
+
+/**
+ * Builds an MCP server instance. In HTTP mode one is created per request:
+ * an SDK Server is bound to a single transport, so sharing one between
+ * concurrent clients would mix up their responses.
+ */
+function createMcpServer(ctx: CallContext): Server {
+  const policy = policyForRole(toolPolicy, ctx.role);
+  const server = new Server(
+    {
+      name: "parse-mcp-server",
+      version: SERVER_VERSION,
     },
-  }
-);
-
-// List available tools
-server.setRequestHandler(ListToolsRequestSchema, async () => {
-  return { tools: TOOLS };
-});
-
-// Handle tool calls
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  const result = await handleToolCall(name, args || {});
-
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text:
-          typeof result === "string" ? result : JSON.stringify(result, null, 2),
+    {
+      capabilities: {
+        tools: {},
+        prompts: {},
+        resources: {},
       },
-    ],
-  };
-});
+    }
+  );
 
-// List prompts
-server.setRequestHandler(ListPromptsRequestSchema, async () => {
-  return { prompts: PROMPTS };
-});
+  // List available tools (only those allowed by the policy)
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    return { tools: TOOLS.filter((t) => isToolAllowed(policy, t.name)) };
+  });
 
-// Get prompt
-server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-  const { name, arguments: args } = request.params;
-  const content = getPromptContent(name, args || {});
+  // Handle tool calls
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: rawArgs } = request.params;
+    const args = (rawArgs || {}) as Record<string, unknown>;
+    const started = Date.now();
 
-  return {
-    description: PROMPTS.find((p) => p.name === name)?.description || "",
-    messages: [
-      {
-        role: "user" as const,
-        content: {
-          type: "text" as const,
-          text: content,
-        },
-      },
-    ],
-  };
-});
+    const refusal = checkToolCall(policy, name, args);
+    let result: unknown;
+    let status: "ok" | "error" | "denied" | "too_large";
+    let text: string;
+    if (refusal) {
+      result = { error: refusal };
+      status = "denied";
+    } else {
+      result = redact(policy, await handleToolCall(name, sanitizeArgs(policy, name, args)));
+      status =
+        result && typeof result === "object" && "error" in (result as object) ? "error" : "ok";
+    }
+    text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+    if (Buffer.byteLength(text) > MCP_MAX_RESULT_BYTES) {
+      status = "too_large";
+      text = JSON.stringify({
+        error: `Result too large (over ${MCP_MAX_RESULT_BYTES} bytes). Narrow the query: fewer keys, a smaller limit, or a $project/$group stage.`,
+      });
+    }
 
-// List resources (connection info)
-server.setRequestHandler(ListResourcesRequestSchema, async () => {
-  return {
-    resources: [
-      {
-        uri: "parse://connection-info",
-        name: "Parse Server Connection Info",
-        description: "Current Parse Server connection configuration",
-        mimeType: "application/json",
-      },
-    ],
-  };
-});
+    console.error(
+      JSON.stringify({
+        level: "info",
+        event: "tool_call",
+        client: ctx.client,
+        role: ctx.role,
+        ip: ctx.ip,
+        tool: name,
+        ...auditTarget(args),
+        status,
+        ms: Date.now() - started,
+        at: new Date().toISOString(),
+      })
+    );
 
-// Read resource
-server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-  const { uri } = request.params;
-
-  if (uri === "parse://connection-info") {
     return {
-      contents: [
+      isError: status !== "ok",
+      content: [
         {
-          uri,
-          mimeType: "application/json",
-          text: JSON.stringify(
-            {
-              serverUrl: PARSE_SERVER_URL,
-              appId: PARSE_APP_ID,
-              hasMasterKey: !!PARSE_MASTER_KEY,
-              hasJsKey: !!PARSE_JS_KEY,
-              hasRestKey: !!PARSE_REST_KEY,
-              initialized: isInitialized,
-            },
-            null,
-            2
-          ),
+          type: "text" as const,
+          text,
         },
       ],
     };
-  }
+  });
 
-  throw new Error(`Resource not found: ${uri}`);
-});
+  // List prompts
+  server.setRequestHandler(ListPromptsRequestSchema, async () => {
+    return { prompts: PROMPTS };
+  });
+
+  // Get prompt
+  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+    const { name, arguments: args } = request.params;
+    const content = getPromptContent(name, args || {});
+
+    return {
+      description: PROMPTS.find((p) => p.name === name)?.description || "",
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: content,
+          },
+        },
+      ],
+    };
+  });
+
+  // List resources (connection info)
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    return {
+      resources: [
+        {
+          uri: "parse://connection-info",
+          name: "Parse Server Connection Info",
+          description: "Current Parse Server connection configuration",
+          mimeType: "application/json",
+        },
+      ],
+    };
+  });
+
+  // Read resource
+  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    const { uri } = request.params;
+
+    if (uri === "parse://connection-info") {
+      return {
+        contents: [
+          {
+            uri,
+            mimeType: "application/json",
+            text: JSON.stringify(
+              {
+                serverUrl: PARSE_SERVER_URL,
+                appId: PARSE_APP_ID,
+                hasMasterKey: !!PARSE_MASTER_KEY,
+                hasJsKey: !!PARSE_JS_KEY,
+                hasRestKey: !!PARSE_REST_KEY,
+                initialized: isInitialized,
+                readOnly: policy.readOnly,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    throw new Error(`Resource not found: ${uri}`);
+  });
+
+  return server;
+}
 
 // ============================================================================
 // Server Startup
 // ============================================================================
 
 async function startHttpServer() {
+  // Both throw (and the process exits) if auth is missing or misconfigured.
+  const security = loadHttpSecurityConfig();
+  const oauthConfig = loadOAuthConfig();
+  const oauth = oauthConfig
+    ? new ParseMcpOAuthProvider(oauthConfig, {
+        byKey: (key) => {
+          const m = findMemberByKey(security, key);
+          return m ? { name: m.name, role: m.role, fingerprint: keyFingerprint(m) } : null;
+        },
+        byName: (name) => {
+          const m = findMember(security, name);
+          return m ? { role: m.role, fingerprint: keyFingerprint(m) } : null;
+        },
+      })
+    : undefined;
+
   const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", security.trustProxy);
+  app.use(securityHeaders);
 
-  // Middleware
-  app.use(cors());
-  app.use(express.json());
-
-  // Health check endpoint
-  app.get("/health", (_req: Request, res: Response) => {
-    res.json({
-      status: "ok",
-      transport: "http",
-      parse: {
-        initialized: isInitialized,
-        serverUrl: PARSE_SERVER_URL,
-        appId: PARSE_APP_ID,
-      },
-    });
+  // Probes: unauthenticated, reveal nothing about the backend.
+  app.get(["/health", "/healthz"], (_req: Request, res: Response) => {
+    res.json({ status: isInitialized ? "ok" : "not_configured" });
   });
 
-  // Store transports by session ID for session management
-  const transports = new Map<string, StreamableHTTPServerTransport>();
+  app.use(hostGuard(security));
 
-  // MCP endpoint - handles all MCP communication
-  app.all("/mcp", async (req: Request, res: Response) => {
-    // For GET requests (SSE streams), create a standalone transport
-    if (req.method === "GET") {
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (sessionId) => {
-          transports.set(sessionId, transport);
-        },
-        onsessionclosed: (sessionId) => {
-          transports.delete(sessionId);
-        },
+  // OAuth: metadata, /authorize, /token, /register, /oauth/login.
+  if (oauth) app.use(oauth.router());
+
+  // MCP endpoint (Streamable HTTP, stateless: one server + transport per request).
+  app.use("/mcp", originGuard(security), bearerAuth(security, oauth));
+  app.use("/mcp", express.json({ limit: security.maxBodyBytes }));
+
+  app.post("/mcp", async (req: AuthenticatedRequest, res: Response) => {
+    // JSON-RPC batches would let one HTTP request carry thousands of tool calls
+    // past every rate limit (and MCP 2025-06-18 dropped batching anyway).
+    if (Array.isArray(req.body)) {
+      res.status(400).json({
+        jsonrpc: "2.0",
+        error: { code: -32600, message: "Batch requests are not supported" },
+        id: null,
       });
-
-      await server.connect(transport);
-      await transport.handleRequest(req, res);
       return;
     }
-
-    // For POST requests, check for existing session
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    if (sessionId && transports.has(sessionId)) {
-      // Reuse existing transport for this session
-      const transport = transports.get(sessionId)!;
-      await transport.handleRequest(req, res);
-      return;
-    }
-
-    // Create new transport for new session or stateless request
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (sessionId) => {
-        transports.set(sessionId, transport);
-      },
-      onsessionclosed: (sessionId) => {
-        transports.delete(sessionId);
-      },
+    const server = createMcpServer({
+      client: req.mcpClient || "anonymous",
+      role: req.mcpRole || "ro",
+      ip: req.ip,
     });
-
-    await server.connect(transport);
-    await transport.handleRequest(req, res);
-  });
-
-  // Delete session endpoint
-  app.delete("/mcp", async (req: Request, res: Response) => {
-    const sessionId = req.headers["mcp-session-id"] as string | undefined;
-
-    if (sessionId && transports.has(sessionId)) {
-      const transport = transports.get(sessionId)!;
-      await transport.handleRequest(req, res);
-      transports.delete(sessionId);
-    } else {
-      res.status(404).json({ error: "Session not found" });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    res.on("close", () => {
+      transport.close().catch(() => undefined);
+      server.close().catch(() => undefined);
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      console.error(
+        JSON.stringify({ level: "error", event: "mcp_request_failed", error: String(error) })
+      );
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: { code: -32603, message: "Internal server error" },
+          id: null,
+        });
+      }
     }
   });
 
-  // Start HTTP server
-  app.listen(MCP_PORT, MCP_HOST, () => {
-    console.error(`Parse MCP Server running on http://${MCP_HOST}:${MCP_PORT}`);
-    console.error(`  - MCP endpoint: http://${MCP_HOST}:${MCP_PORT}/mcp`);
-    console.error(`  - Health check: http://${MCP_HOST}:${MCP_PORT}/health`);
-    console.error(
-      `  - Parse Server: ${PARSE_SERVER_URL || "(not configured)"}`
-    );
-    console.error(
-      `  - Master Key: ${PARSE_MASTER_KEY ? "configured" : "not configured"}`
-    );
+  // Stateless server: no standalone SSE stream, no session to delete.
+  app.all("/mcp", (_req: Request, res: Response) => {
+    res.setHeader("Allow", "POST");
+    res.status(405).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed" },
+      id: null,
+    });
   });
+
+  app.use((_req: Request, res: Response) => {
+    res.status(404).json({ error: "Not found" });
+  });
+
+  // Malformed JSON, oversized body, etc.: never echo internals.
+  app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+    res.status(status).json({
+      jsonrpc: "2.0",
+      error: { code: status === 500 ? -32603 : -32700, message: status === 500 ? "Internal server error" : "Bad request" },
+      id: null,
+    });
+  });
+
+  const httpServer = app.listen(MCP_PORT, MCP_HOST, () => {
+    console.error(`Parse MCP Server ${SERVER_VERSION} running on http://${MCP_HOST}:${MCP_PORT}`);
+    console.error(`  - MCP endpoint: /mcp (POST, stateless)`);
+    console.error(`  - Health check: /health`);
+    console.error(`  - Parse Server: ${PARSE_SERVER_URL || "(not configured)"}`);
+    console.error(`  - Master Key: ${PARSE_MASTER_KEY ? "configured" : "not configured"}`);
+    const members = security.tokens.map((t) => `${t.name} (${t.role})`).join(", ");
+    console.error(`  - Members: ${members || "none — auth DISABLED (MCP_ALLOW_NO_AUTH)"}`);
+    console.error(`  - OAuth: ${oauthConfig ? `on, issuer ${oauthConfig.publicUrl.href}` : "off (bearer keys only)"}`);
+    console.error(`  - Read-only for everyone: ${toolPolicy.readOnly}`);
+    if (toolPolicy.blockedClasses.size > 0) {
+      console.error(`  - Blocked classes: ${[...toolPolicy.blockedClasses].join(", ")}`);
+    }
+    if (security.allowedHosts.size > 0) {
+      console.error(`  - Allowed hosts: ${[...security.allowedHosts].join(", ")}`);
+    }
+  });
+
+  // Above typical proxy idle timeouts, so the proxy closes idle connections first.
+  httpServer.keepAliveTimeout = 120_000;
+  httpServer.headersTimeout = 125_000;
+  httpServer.requestTimeout = 300_000;
+
+  const shutdown = (signal: string) => {
+    console.error(`Received ${signal}, shutting down`);
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 async function startStdioServer() {
+  const server = createMcpServer({ client: "stdio", role: "rw" });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("Parse MCP Server running on stdio");
@@ -2926,4 +3055,7 @@ async function main() {
   }
 }
 
-main().catch(console.error);
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

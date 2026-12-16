@@ -68,6 +68,43 @@ docker pull purpleshow/parse-mcp-server:latest
 | `MCP_PORT`      | `3000`    | HTTP server port (only for HTTP transport) |
 | `MCP_HOST`      | `0.0.0.0` | HTTP server host (only for HTTP transport) |
 
+#### Security Configuration
+
+HTTP mode **refuses to start without at least one member key** (see [Security](#security)).
+
+| Variable                    | Default          | Description |
+| --------------------------- | ---------------- | ----------- |
+| `MCP_AUTH_TOKEN_SHA256`     | –                | Comma-separated `name:role:sha256hex` digests of accepted bearer tokens (role `ro` or `rw`, default `ro`). Recommended: the server never holds the token itself |
+| `MCP_AUTH_TOKENS`           | –                | Comma-separated `name:role:token` (≥ 32 chars). Must differ from the master key |
+| `MCP_ALLOW_NO_AUTH`         | `false`          | Run HTTP mode without auth. Local development only |
+| `MCP_READ_ONLY`             | `false`          | Ceiling for everyone: hide and refuse every tool that writes data, schema, CLPs or config, or runs cloud functions; refuse `$out` / `$merge` stages. Per-caller roles can only restrict further |
+| `MCP_BLOCKED_CLASSES`       | –                | Classes no tool may touch, even nested in a query (`$inQuery`, `$select`, `$lookup`, ...). Use `_Session` when sharing access |
+| `MCP_DISABLED_TOOLS`        | –                | Tools to hide |
+| `MCP_ENABLED_TOOLS`         | –                | When set, only these tools are exposed |
+| `MCP_REDACTED_FIELDS`       | built-in list    | Extra field names replaced by `[REDACTED]` in results. Default: `sessionToken`, `authData`, `password`, ... `none` empties this list; `_`-prefixed Parse internals are redacted regardless |
+| `MCP_ALLOWED_HOSTS`         | –                | Accepted `Host` headers on `/mcp` (DNS-rebinding protection) |
+| `MCP_ALLOWED_ORIGINS`       | –                | Accepted browser `Origin`s. A request carrying any other `Origin` is refused |
+| `MCP_TRUST_PROXY`           | `false`          | Express `trust proxy`: number of proxies in front (e.g. `1` behind Traefik) |
+| `MCP_RATE_LIMIT_PER_MINUTE` | `120`            | Requests per minute per token and IP (`0` disables) |
+| `MCP_AUTH_FAILURE_LIMIT`    | `10`             | Failed auth attempts per IP per 15 min before `429` |
+| `MCP_MAX_BODY_SIZE`         | `1mb`            | Maximum JSON body |
+| `MCP_AGGREGATE_MAX_RESULTS` | `1000`           | `$limit` appended to every aggregation pipeline |
+| `MCP_MAX_RESULT_BYTES`      | `2000000`        | Tool results larger than this are refused |
+
+#### OAuth Configuration
+
+| Variable                       | Default                | Description |
+| ------------------------------ | ---------------------- | ----------- |
+| `MCP_OAUTH_ENABLED`            | `false`                | Enable the OAuth 2.1 authorization server (login page: members paste their key) |
+| `MCP_PUBLIC_URL`               | –                      | Public origin, e.g. `https://mcp.example.com` (https required) |
+| `MCP_OAUTH_SECRET`             | –                      | ≥ 32 random chars. Seals clients, codes and tokens; changing it signs everyone out |
+| `MCP_OAUTH_REDIRECT_URIS`      | Claude's callbacks     | Redirect URIs clients may register (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`) |
+| `MCP_OAUTH_ALLOW_LOOPBACK`     | `true`                 | Also accept `http://localhost` / `127.0.0.1` redirect URIs (Claude Code) |
+| `MCP_OAUTH_ACCESS_TOKEN_TTL`   | `3600`                 | Access token lifetime (s) |
+| `MCP_OAUTH_REFRESH_TOKEN_TTL`  | `2592000`              | Refresh token lifetime (s) |
+| `MCP_OAUTH_MAX_SESSION`        | `2592000`              | Hard limit after the key was pasted (s); refreshing never extends past it |
+| `MCP_OAUTH_NOT_BEFORE`         | –                      | ISO date: tokens issued earlier are rejected (global sign-out) |
+
 **⚠️ Important:** The Master Key grants full access to your database. Only use it when necessary and never expose it publicly.
 
 ## Setup Guides
@@ -81,6 +118,7 @@ The server runs as an HTTP server by default, making it easy to deploy remotely 
 PARSE_SERVER_URL="https://your-server.com/parse" \
 PARSE_APP_ID="your-app-id" \
 PARSE_MASTER_KEY="your-master-key" \
+MCP_AUTH_TOKENS="me:$(openssl rand -hex 32)" \
 npm start
 
 # Or specify a custom port
@@ -89,10 +127,8 @@ MCP_PORT=8080 npm start
 
 The server exposes:
 
-- `POST /mcp` - MCP Streamable HTTP endpoint
-- `GET /mcp` - SSE stream for server-sent events
-- `DELETE /mcp` - Session termination
-- `GET /health` - Health check endpoint
+- `POST /mcp` - MCP Streamable HTTP endpoint (stateless: no session, any replica can answer). Requires `Authorization: Bearer <token>`
+- `GET /health` - Health check endpoint (unauthenticated, returns only `{"status":"ok"}`)
 
 ### Cursor IDE (stdio mode)
 
@@ -170,6 +206,7 @@ docker run -d \
   -e PARSE_SERVER_URL="https://your-parse-server.com/parse" \
   -e PARSE_APP_ID="your-app-id" \
   -e PARSE_MASTER_KEY="your-master-key" \
+  -e MCP_AUTH_TOKENS="me:$(openssl rand -hex 32)" \
   purpleshow/parse-mcp-server:latest
 
 # The MCP server is now available at http://localhost:3000/mcp
@@ -463,13 +500,140 @@ The `aggregate_class` tool supports MongoDB-style aggregation:
 ]
 ```
 
-## Security Considerations
+## Security
 
-1. **Master Key Protection**: The Master Key bypasses all security. Only use when necessary.
-2. **Environment Variables**: Never commit credentials to version control.
-3. **Permission Prompts**: The AI is instructed to always ask before modifying data.
-4. **Audit Trail**: Consider logging tool usage for compliance.
-5. **Least Privilege**: If possible, use keys with limited permissions.
+The master key bypasses every ACL and CLP. Exposing this server over HTTP means anyone holding an MCP token gets
+master-key access through the tools it exposes, so the HTTP mode is locked down:
+
+- **Fail-closed**: HTTP mode does not start without member keys, nor with any invalid setting.
+- **Roles per person**: every member key is `ro` (read tools only) or `rw` (read and write).
+  For a `ro` caller, write tools and `aggregate_class` disappear from `tools/list` and are refused if called anyway.
+  `MCP_READ_ONLY=true` makes everyone `ro`; `MCP_DISABLED_TOOLS` applies to every role.
+- **Parse internal and credential fields**, for every role: any argument key, field path or `$reference` with a
+  segment starting with `_` (`_hashed_password`, `_perishable_token`, `_email_verify_token`, `_auth_data_*`...),
+  and the public names Parse maps onto them (`sessionToken`, `password`, `authData.*` except `authData.<provider>.id`),
+  is refused in `where`, `keys`, `order`, `include`, `pointerField`, `$select`, pipelines (`localField`, `$$var.x`,
+  `$joined.x`...) and writes. Allowed: `_id`, `__type`, `__op`, `_p_*`, `_created_at`, `_updated_at`. Every
+  `_`-prefixed field is redacted from results. Without this, the master key lets a caller read password-reset tokens
+  or test guesses against them, and take over app accounts.
+- **Forbidden operators**, for every role: `$out`, `$merge` (they would write collections and bypass disabled tools),
+  `$function`, `$accumulator`, `$where` (JavaScript inside MongoDB), `$getField`, `$setField`, `$unsetField`,
+  `$objectToArray`, `$$ROOT`, `$$CURRENT` (they reach fields by computed name), `$facet` (one output document could
+  hold a whole class). Pipelines must be arrays and get a final `$limit` (`MCP_AGGREGATE_MAX_RESULTS`); results over
+  `MCP_MAX_RESULT_BYTES` are refused. JSON-RPC batches are refused, so one request is one call for rate limiting.
+- **Static bearer tokens**: compared as SHA-256 digests in constant time, ≥ 32 characters, distinct from the master
+  key. Each token has a name and a role, logged with every call, and can be revoked separately.
+- **OAuth 2.1** (see below), for connectors that cannot send a header: members log in with the same personal key.
+- **Blocked classes** (`MCP_BLOCKED_CLASSES=_Session`): arguments are scanned in depth, so a blocked class cannot be
+  reached through a nested subquery or a `$lookup`. `_Session` holds live session tokens: reading it lets anyone
+  impersonate any user.
+- **Redaction**: session tokens, `authData`, password hashes and reset/verification tokens are removed from results.
+- **HTTP hardening**: `Host` allow-list, `Origin` refused unless allow-listed, per-token rate limit, per-IP throttling of
+  failed auth, body size limit, security headers, no stack traces in responses, `/health` reveals nothing.
+- **Stateless transport**: one MCP server instance per request, so concurrent clients never share state.
+- **Audit log**: one JSON line on stderr per tool call (`client`, `ip`, `tool`, `className`, `objectId`, `status`,
+  `ms`) and per failed auth. Arguments and results are not logged.
+- **Container**: non-root numeric UID, read-only root filesystem compatible, npm removed from the runtime image.
+
+Generate a token and its digest:
+
+```bash
+TOKEN=$(openssl rand -hex 32)                       # share this with the team (password manager)
+printf %s "$TOKEN" | sha256sum | cut -d' ' -f1      # put "team:ro:<digest>" in MCP_AUTH_TOKEN_SHA256
+```
+
+Entries are `name:role:digest`, e.g. `alice:rw:<digest>,support:ro:<digest>`. To rotate: add the new digest next
+to the old one, redeploy, distribute, then remove the old one.
+
+### OAuth
+
+claude.ai and Claude Desktop custom connectors cannot send a static header: they only speak OAuth. With
+`MCP_OAUTH_ENABLED=true` the server is also an OAuth 2.1 authorization server following the
+[MCP authorization spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/authorization) (protected
+resource metadata, authorization server metadata, dynamic client registration, PKCE S256, refresh tokens,
+`WWW-Authenticate` discovery). There is no identity provider: the login page asks for the member's personal key.
+
+```
+Claude ──/register, /authorize──▶ parse-mcp login page ◀── member pastes their key (once)
+       ◀──code (60 s, single use)── /oauth/login         key ∈ MCP_AUTH_TOKEN_SHA256 ? member + role : 401
+       ──/token (PKCE)──▶ access + refresh tokens ──▶ POST /mcp
+```
+
+- **Who gets in**: whoever holds a member key, nobody else. Tokens carry the member name and a fingerprint of their
+  key, both checked on every request: removing a member or rotating their key cuts their sessions at the next
+  rollout, and the role is always the current one.
+- **Which clients**: dynamic registration only accepts Claude's callback URLs and loopback URLs
+  (`MCP_OAUTH_REDIRECT_URIS`), so an authorization code can never be sent to a third-party site.
+- **Codes and tokens**: authorization codes live 60 s, are single-use (per replica), bound to the client, the
+  redirect URI and the PKCE challenge. Access tokens are bound to this resource (`aud`) and the client; refresh
+  tokens to the client. A code, refresh token or client ID cannot be used as an access token.
+- **No database**: registered clients, pending logins, codes and tokens are AES-256-GCM blobs sealed with a key
+  derived from `MCP_OAUTH_SECRET`, so any replica serves any request. `MCP_OAUTH_NOT_BEFORE` (or a new secret) signs
+  everyone out.
+- **Sessions**: end `MCP_OAUTH_MAX_SESSION` after the key was pasted, whatever the refreshes.
+- **Login page**: strict CSP, no framing, no client-chosen text (only the redirect host), a warning to paste the key
+  only after clicking *Connect* yourself, 20 attempts per IP per 15 min, failed attempts logged. Set
+  `MCP_OAUTH_ALLOW_LOOPBACK=false` when nobody uses the OAuth flow from Claude Code.
+
+## Deploy on k3s
+
+A Helm chart lives in [`deploy/helm/parse-mcp`](deploy/helm/parse-mcp). It targets k3s with its bundled Traefik
+(`traefik.io/v1alpha1` CRDs) and ships: a hardened Deployment (non-root, read-only root FS, all capabilities
+dropped, seccomp, no service-account token), a NetworkPolicy (inbound from Traefik only, outbound DNS + Parse
+port), an IngressRoute publishing **only** `/mcp`, Traefik middlewares (rate limit, in-flight limit, security
+headers, optional IP allow-list), an optional cert-manager `Certificate`, and a PodDisruptionBudget.
+
+```bash
+NS=parse-mcp
+kubectl create namespace $NS
+
+TOKEN=$(openssl rand -hex 32)
+kubectl -n $NS create secret generic parse-mcp \
+  --from-literal=PARSE_MASTER_KEY='<master key>' \
+  --from-literal=MCP_AUTH_TOKEN_SHA256="team:ro:$(printf %s "$TOKEN" | sha256sum | cut -d' ' -f1)"
+
+helm upgrade --install parse-mcp deploy/helm/parse-mcp -n $NS \
+  --set image.tag=<version> \
+  --set parse.serverUrl=https://your-parse-server.com/parse \
+  --set parse.appId=<app id> \
+  --set existingSecret=parse-mcp \
+  --set 'ingress.hosts[0]=mcp.example.com'
+```
+
+For claude.ai / Desktop connectors, add `--set oauth.enabled=true --set oauth.publicUrl=https://mcp.example.com`
+and a `MCP_OAUTH_SECRET` key (`openssl rand -hex 32`) in the secret. The IngressRoute then also publishes the OAuth
+endpoints.
+
+TLS options (`ingress.tls`): cert-manager (default, `ClusterIssuer` `letsencrypt-prod`), a Traefik ACME
+`certResolver`, or TLS terminated by a proxy in front of the cluster (`ingress.entryPoints=[web]`,
+`ingress.tls.enabled=false`, and `security.trustProxy` = number of proxies). See
+[`values.yaml`](deploy/helm/parse-mcp/values.yaml) for every option.
+
+### Connecting clients
+
+claude.ai / Claude Desktop (OAuth enabled): Settings → Connectors → *Add custom connector* →
+`https://mcp.example.com/mcp`, then *Connect* and paste your personal key.
+
+Claude Code, with the key as a header:
+
+```bash
+claude mcp add --transport http --scope user parse-prod https://mcp.example.com/mcp \
+  --header "Authorization: Bearer $PARSE_MCP_TOKEN"
+```
+
+Claude Desktop / Cursor (any client limited to stdio, through `mcp-remote`):
+
+```json
+{
+  "mcpServers": {
+    "parse-prod": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.example.com/mcp", "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer <token>" }
+    }
+  }
+}
+```
 
 ## Troubleshooting
 

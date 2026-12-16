@@ -1,0 +1,20 @@
+Parse MCP Server deployed: {{ include "parse-mcp.fullname" . }} ({{ .Release.Namespace }})
+{{- if .Values.ingress.enabled }}
+
+MCP endpoint:
+{{- range .Values.ingress.hosts }}
+  {{ if $.Values.ingress.tls.enabled }}https{{ else }}http{{ end }}://{{ . }}/mcp
+{{- end }}
+{{- end }}
+
+Read-only for everyone: {{ .Values.security.readOnly }}   Blocked classes: {{ join ", " .Values.security.blockedClasses | default "none" }}
+OAuth (key login page for claude.ai / Desktop connectors): {{ if .Values.oauth.enabled }}enabled{{ else }}disabled{{ end }}
+
+Claude Code:
+  claude mcp add --transport http parse https://<host>/mcp --header "Authorization: Bearer $PARSE_MCP_KEY"
+{{- if .Values.oauth.enabled }}
+claude.ai / Desktop: Settings → Connectors → Add custom connector → https://<host>/mcp → Connect → paste your key
+{{- end }}
+
+Audit log (one JSON line per tool call / failed auth):
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }} -f

@@ -33,7 +33,8 @@ Thumbs.db
 *.spec.ts
 coverage/
 
-# Scripts and CI
+# Scripts, CI and deployment manifests
 scripts/
 .github/
+deploy/
 
