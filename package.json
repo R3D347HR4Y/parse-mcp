@@ -1,6 +1,6 @@
 {
   "name": "parse-mcp-server",
-  "version": "1.0.3",
+  "version": "1.2.0",
   "description": "MCP Server for AI agents to interact with Parse Server instances - explore databases, query classes, troubleshoot, and safely modify data",
   "main": "dist/index.js",
   "homepage": "https://github.com/R3D347HR4Y/parse-mcp",
@@ -32,20 +32,19 @@
   "author": "Eliott Guillaumin",
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
-    "express": "^4.21.0",
-    "express-rate-limit": "^7.5.1",
-    "parse": "^5.3.0",
-    "zod": "^3.23.8"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "parse": "^8.7.2",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/express": "^5.0.0",
-    "@types/node": "^22.10.0",
-    "@types/parse": "^3.0.9",
-    "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.19.0 <21 || >=22.13.0 <23 || >=24.1.0 <25 || >=26.13.0 <27"
   }
 }
