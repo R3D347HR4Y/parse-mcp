@@ -38,7 +38,7 @@ import {
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import Parse from "parse/node.js";
+import Parse from "parse/node";
 import express, { NextFunction, Request, Response } from "express";
 import { createRequire } from "module";
 import {
@@ -98,7 +98,12 @@ function initializeParse(): { success: boolean; error?: string } {
   }
 
   try {
-    Parse.initialize(PARSE_APP_ID, PARSE_JS_KEY, PARSE_MASTER_KEY);
+    // The SDK's bundled types do not expose initialize() on the parse/node default export.
+    (Parse as unknown as { initialize(appId: string, jsKey?: string, masterKey?: string): void }).initialize(
+      PARSE_APP_ID,
+      PARSE_JS_KEY,
+      PARSE_MASTER_KEY
+    );
     Parse.serverURL = PARSE_SERVER_URL;
     isInitialized = true;
     return { success: true };
@@ -1531,7 +1536,7 @@ const PROMPTS = [
 // Tool Implementation
 // ============================================================================
 
-/** Parse.Schema#get/save/update resolve to a plain object in Parse SDK 5, a Schema in older ones. */
+/** Parse.Schema#get/save/update resolve to a plain object since Parse SDK 5, a Schema in older ones. */
 function schemaJson(result: unknown): Record<string, unknown> {
   const r = result as { toJSON?: () => Record<string, unknown> };
   return typeof r?.toJSON === "function" ? r.toJSON() : (result as Record<string, unknown>);
@@ -1909,7 +1914,7 @@ async function handleToolCall(
         const permissions = args.permissions as Record<string, unknown>;
 
         const schema = new Parse.Schema(className);
-        schema.setCLP(permissions);
+        schema.setCLP(permissions as Parameters<typeof schema.setCLP>[0]);
         await schema.update();
         // Fetch the schema to get the full details
         const updatedSchema = new Parse.Schema(className);

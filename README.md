@@ -7,7 +7,7 @@ By **Eliott Guillaumin**
 [![Docker Hub](https://img.shields.io/docker/v/purpleshow/parse-mcp-server?label=Docker%20Hub&logo=docker&sort=semver)](https://hub.docker.com/r/purpleshow/parse-mcp-server)
 [![Docker Pulls](https://img.shields.io/docker/pulls/purpleshow/parse-mcp-server?logo=docker)](https://hub.docker.com/r/purpleshow/parse-mcp-server)
 [![GitHub](https://img.shields.io/github/license/R3D347HR4Y/parse-mcp)](https://github.com/R3D347HR4Y/parse-mcp/blob/main/LICENSE)
-[![Node Version](https://img.shields.io/badge/node-18%2B-green.svg?logo=node.js)](https://nodejs.org)
+[![Node Version](https://img.shields.io/badge/node-20.19%2B-green.svg?logo=node.js)](https://nodejs.org)
 
 ## Features
 
@@ -25,7 +25,7 @@ By **Eliott Guillaumin**
 
 ### Prerequisites
 
-- Node.js 18+ (or Docker)
+- Node.js 20.19+, 22.13+ or 24.1+ (or Docker)
 - A Parse Server instance with valid credentials
 
 ### Installation
