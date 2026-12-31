@@ -334,9 +334,10 @@ Find your keys in Back4App Dashboard → App Settings → Security & Keys.
 
 ### Aggregation
 
-| Tool              | Description                                     |
-| ----------------- | ----------------------------------------------- |
-| `aggregate_class` | Run aggregation pipelines (requires Master Key) |
+| Tool              | Description                                                             |
+| ----------------- | ----------------------------------------------------------------------- |
+| `group_class`     | Group, count, sum and average objects, for every role (needs Master Key) |
+| `aggregate_class` | Run free aggregation pipelines, `rw` only (requires Master Key)         |
 
 ### Troubleshooting
 
@@ -480,6 +481,27 @@ The `query_class` tool supports Parse query syntax. Here are examples:
 }
 ```
 
+## Grouping
+
+`group_class` answers "how many X per Y" without a pipeline. How many pros have at least 8 bookings (read `totalGroups`):
+
+```json
+{ "className": "Booking", "groupBy": ["pro"], "having": { "count": { "$gte": 8 } }, "limit": 1 }
+```
+
+Revenue per month and per status:
+
+```json
+{
+  "className": "Booking",
+  "groupBy": [{ "field": "createdAt", "by": "month" }, "status"],
+  "metrics": [{ "op": "sum", "field": "price" }],
+  "timezone": "Europe/Paris"
+}
+```
+
+Filters use a subset of the query constraints, without subqueries (`$inQuery`), `$regex`, arrays or objects.
+
 ## Aggregation Pipeline
 
 The `aggregate_class` tool supports MongoDB-style aggregation:
@@ -508,6 +530,8 @@ master-key access through the tools it exposes, so the HTTP mode is locked down:
 - **Fail-closed**: HTTP mode does not start without member keys, nor with any invalid setting.
 - **Roles per person**: every member key is `ro` (read tools only) or `rw` (read and write).
   For a `ro` caller, write tools and `aggregate_class` disappear from `tools/list` and are refused if called anyway.
+  They get `group_class`: the caller gives fields and operators, checked against the class schema and a short list,
+  and the server builds the pipeline.
   `MCP_READ_ONLY=true` makes everyone `ro`; `MCP_DISABLED_TOOLS` applies to every role.
 - **Parse internal and credential fields**, for every role: any argument key, field path or `$reference` with a
   segment starting with `_` (`_hashed_password`, `_perishable_token`, `_email_verify_token`, `_auth_data_*`...),

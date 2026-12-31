@@ -64,7 +64,8 @@ export const WRITE_TOOLS = new Set([
 
 /**
  * Tools reserved to rw callers: every write tool, plus aggregate_class, whose
- * expression language can reshape documents in ways no name filter can follow.
+ * expression language can reshape documents in ways no name filter can follow
+ * (ro callers get group_class instead, see group.ts).
  */
 export const RW_ONLY_TOOLS = new Set([...WRITE_TOOLS, "aggregate_class"]);
 
@@ -97,6 +98,7 @@ const PATH_ARGS = new Set([
   "key",
   "field",
   "fieldName",
+  "groupBy",
   "excludeKeys",
   "pointerField",
   "relationKey",

@@ -60,6 +60,7 @@ import {
   securityHeaders,
 } from "./security.js";
 import { ParseMcpOAuthProvider, loadOAuthConfig } from "./oauth.js";
+import { GroupError, SchemaFields, planGroup } from "./group.js";
 
 const SERVER_VERSION: string = createRequire(import.meta.url)("../package.json").version;
 const toolPolicy = loadToolPolicy();
@@ -1201,6 +1202,80 @@ Returns:
   },
 
   // === Aggregation ===
+  {
+    name: "group_class",
+    description: `📊 **Group and Count Objects of a Class** (read-only)
+
+Answers "how many X per Y", "how many different Y have at least N X", "total / average per Y or per month".
+
+Parameters:
+- className: The class to read
+- groupBy: 0 to 3 fields. A field name, or { "field": "createdAt", "by": "month" } for dates
+  (by: hour, day, week, month, year, weekday (1 = Monday), hourOfDay). Omit it for one overall row.
+- where: Filter as in query_class, on String / Number / Boolean / Date / Pointer fields, with $eq, $ne, $gt, $gte,
+  $lt, $lte, $in, $nin, $exists, $and, $or. No subquery: read the ids first, then use $in.
+- metrics: Extra figures, { "op": "sum" | "avg" | "min" | "max" | "countDistinct", "field": "price" }.
+  Named "sum_price" in rows, having and order. "count" is always there.
+- having: Keep only some groups, e.g. { "count": { "$gte": 8 } }
+- order: "count", a metric or a grouped field, "-" for descending (default "-count")
+- limit: Rows returned (default 100). totalGroups is always the full number.
+- timezone: IANA name for date grouping (default UTC). Use the user's, e.g. "Europe/Paris".
+- includeEmpty: Also keep groups where a grouped field is empty (default false)
+
+**Example: how many different pros have at least 8 bookings?** Read totalGroups in the result of:
+\`\`\`json
+{ "className": "Booking", "groupBy": ["pro"], "having": { "count": { "$gte": 8 } }, "limit": 1 }
+\`\`\`
+
+Returns:
+- totalGroups, totalObjects: number of groups kept, and of objects in them
+- rows: one per group; a pointer field gives the objectId
+- truncated: true when there are more groups than rows`,
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        className: { type: "string", description: "The name of the class" },
+        groupBy: {
+          type: "array",
+          maxItems: 3,
+          items: {
+            anyOf: [
+              { type: "string" },
+              {
+                type: "object",
+                properties: {
+                  field: { type: "string" },
+                  by: { type: "string", enum: ["hour", "day", "week", "month", "year", "weekday", "hourOfDay"] },
+                },
+                required: ["field"],
+              },
+            ],
+          },
+          description: "Fields to group by",
+        },
+        where: { type: "object", description: "Query constraints" },
+        metrics: {
+          type: "array",
+          maxItems: 5,
+          items: {
+            type: "object",
+            properties: {
+              op: { type: "string", enum: ["sum", "avg", "min", "max", "countDistinct"] },
+              field: { type: "string" },
+            },
+            required: ["op", "field"],
+          },
+          description: "Extra figures per group",
+        },
+        having: { type: "object", description: "Conditions on count or metrics" },
+        order: { type: "string", description: 'Sort column, "-" for descending' },
+        limit: { type: "number", description: "Rows returned (default 100)" },
+        timezone: { type: "string", description: "IANA timezone for date grouping (default UTC)" },
+        includeEmpty: { type: "boolean", description: "Keep groups with an empty field (default false)" },
+      },
+      required: ["className"],
+    },
+  },
   {
     name: "aggregate_class",
     description: `📊 **Aggregate Data in a Class**
@@ -2351,6 +2426,33 @@ async function handleToolCall(
       }
 
       // === Aggregation ===
+      case "group_class": {
+        if (!PARSE_MASTER_KEY) return { error: "Master Key is required to group objects" };
+        const className = args.className as string;
+        const schema = schemaJson(await new Parse.Schema(className).get());
+        let plan;
+        try {
+          plan = planGroup(schema.fields as SchemaFields, args, toolPolicy.aggregateMaxResults);
+        } catch (error) {
+          if (error instanceof GroupError) return { error: error.message };
+          throw error;
+        }
+        const run = async (pipeline: unknown[]) => {
+          const query = new Parse.Query(className);
+          return (await query.aggregate(pipeline as Parameters<typeof query.aggregate>[0])) as unknown as Record<
+            string,
+            unknown
+          >[];
+        };
+        const [rows, totals] = await Promise.all([run(plan.rows), run(plan.totals)]);
+        return {
+          totalGroups: totals[0]?.mcp_groups ?? 0,
+          totalObjects: totals[0]?.mcp_objects ?? 0,
+          truncated: rows.length > plan.limit,
+          rows: rows.slice(0, plan.limit).map(plan.readRow),
+        };
+      }
+
       case "aggregate_class": {
         const className = args.className as string;
         const pipeline = args.pipeline as unknown[];
